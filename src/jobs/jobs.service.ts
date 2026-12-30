@@ -14,7 +14,6 @@ export class JobsService {
     private readonly publisher: RabbitPublisher,
   ) {}
 
-
   private viewer(authUserId: string) {
     return {
       bookmarks: { where: { authUserId }, select: { id: true } },
@@ -88,6 +87,7 @@ export class JobsService {
     const description = dto.description.trim();
     if (!title || !description) throw new BadRequestException('title/description requeridos');
     const post = await this.prisma.meuredJobPost.create({
+      omit: { searchKey: true },
       data: {
         createdByAuthUserId: context.authUserId,
         entityId: dto.entityId ?? null,
