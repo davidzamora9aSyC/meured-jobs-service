@@ -1,0 +1,52 @@
+require('reflect-metadata');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { PrismaClient } = require('@prisma/client');
+const { JobsService } = require('../dist/jobs/jobs.service');
+const { getMeuredContext } = require('../dist/jobs/jobs.types');
+
+test('El contexto exige una cuenta de MeuRed activa', () => {
+  const headers = { 'x-active-product': 'MEURED', 'x-auth-user-id': 'owner', 'x-active-product-role': 'DOCTOR' };
+  assert.throws(() => getMeuredContext({ ...headers, 'x-product-access-status': 'PENDING' }));
+  assert.throws(() => getMeuredContext({ ...headers, 'x-active-product-role': 'PATIENT' }));
+  assert.equal(getMeuredContext(headers).authUserId, 'owner');
+});
+
+test('Vacantes, guardados y postulaciones por cuenta', { skip: process.env.MEURED_TEST_DATABASE !== 'isolated' }, async t => {
+  const db = new PrismaClient();
+  t.after(() => db.$disconnect());
+  const messages = [];
+  const jobs = new JobsService(db, { publish: async key => messages.push(key) });
+  const owner = { authUserId: 'owner', activeProductRole: 'DOCTOR' };
+  const guest = { authUserId: 'guest', activeProductRole: 'STUDENT' };
+  const data = { title: 'Enfermería clínica', description: 'Turno de mañana' };
+  await assert.rejects(jobs.createJobPost(owner, { ...data, entityId: 'otra' }), { status: 403 });
+  const { id } = await jobs.createJobPost(owner, data);
+  assert.equal((await jobs.catalog(guest, { q: 'MANANA enfermeria' })).total, 1);
+  await assert.rejects(jobs.applyToJob(owner, id, {}), { status: 403 });
+  await assert.rejects(jobs.applyToJob({ ...guest, activeProductRole: 'MEDICAL_ENTITY' }, id, {}), { status: 403 });
+  await jobs.bookmark(guest, id);
+  assert.equal((await jobs.catalog(guest, { scope: 'saved' })).total, 1);
+  assert.equal((await jobs.catalog(owner, { scope: 'saved' })).total, 0);
+  await jobs.unbookmark(guest, id);
+  assert.equal((await jobs.catalog(guest, { scope: 'saved' })).total, 0);
+  const apply = () => jobs.applyToJob(guest, id, { coverLetter: 'Carta privada' });
+  const attempts = await Promise.allSettled([apply(), apply()]);
+  assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.status, 409);
+  assert.equal(messages.filter(key => key.endsWith('.submitted')).length, 1);
+  assert.equal((await jobs.catalog(guest, { scope: 'applied' })).total, 1);
+  assert.equal((await jobs.getJobPost(owner, id)).applications.length, 0);
+  assert.equal((await jobs.getMyApplication(guest, id)).coverLetter, 'Carta privada');
+  await assert.rejects(jobs.received(guest, id, 1), { status: 403 });
+  await assert.rejects(jobs.editLetter(owner, id, { coverLetter: 'Otra carta' }), { status: 409 });
+  await jobs.editLetter(guest, id, { coverLetter: 'Nueva carta' });
+  assert.equal((await jobs.received(owner, id, 1)).items[0].coverLetter, 'Nueva carta');
+  await db.meuredJobApplication.updateMany({ where: { jobPostId: id }, data: { status: 'REVIEWING' } });
+  await assert.rejects(jobs.editLetter(guest, id, { coverLetter: 'Borrador' }), { status: 409 });
+  await db.meuredJobPost.update({ where: { id }, data: { status: 'CLOSED' } });
+  await assert.rejects(jobs.bookmark(guest, id), { status: 404 });
+  await assert.rejects(apply(), { status: 404 });
+  const remote = await db.meuredJobPost.create({ data: { ...data, sourceUrl: 'https://saludjobs.com/' } });
+  await assert.rejects(jobs.applyToJob(guest, remote.id, {}), { status: 400 });
+});

@@ -1,3 +1,4 @@
+import { CatalogDto } from '../dto/catalog.dto';
 import { Body, Controller, Get, Headers, Param, Post, Query, UnauthorizedException } from '@nestjs/common';
 import { JobsService } from '../jobs.service';
 import { getMeuredContext } from '../jobs.types';
@@ -11,6 +12,11 @@ export class JobPostsController {
   list(@Headers() headers: Record<string, string | undefined>, @Query('take') takeRaw?: string) {
     const take = Math.max(1, Math.min(parseInt(takeRaw ?? '20', 10) || 20, 50));
     return this.jobsService.listJobPosts(this.context(headers), { take });
+  }
+
+  @Get('catalog')
+  catalog(@Headers() headers: Record<string, string | undefined>, @Query() filters: CatalogDto) {
+    return this.jobsService.catalog(this.context(headers), filters);
   }
 
   @Get(':id')
